@@ -5,7 +5,7 @@ const helmet = require('helmet');
 const morgan = require('morgan');
 const rateLimit = require('express-rate-limit');
 
-const postsRoute = require('./routes/posts');
+const postsRoute = require('./routes/post');
 const likesRoute = require('./routes/likes');
 const commentsRoute = require('./routes/comments');
 const imagekitRoute = require('./routes/imagekit');
