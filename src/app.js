@@ -8,7 +8,7 @@ const postsRoute = require("./routes/post");
 const likesRoute = require("./routes/likes");
 const commentsRoute = require("./routes/comments");
 const imagekitRoute = require("./routes/imagekit");
-const maintenanceRoute = require("./routes/maintenance");
+// const maintenanceRoute = require("./routes/maintenance");
 
 const app = express();
 
@@ -60,7 +60,7 @@ app.use("/api/post", postsRoute);
 app.use("/api/likes", likesRoute); // /:postId/like
 app.use("/api/comments", commentsRoute); // /:postId/comments
 app.use("/api/imagekit", imagekitRoute); // /signature
-app.use("/api/maintenance", maintenanceRoute);
+// app.use("/api/maintenance", maintenanceRoute);
 
 // 404
 app.use((req, res) => {
