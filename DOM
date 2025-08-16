@@ -1,0 +1,19 @@
+backend/
+├─ src/
+│  ├─ app.js
+│  ├─ routes/
+│  │  ├─ posts.js
+│  │  ├─ likes.js
+│  │  ├─ comments.js
+│  │  ├─ imagekit.js
+│  │  └─ maintenance.js
+│  ├─ lib/
+│  │  ├─ supabase.js
+│  │  └─ imagekit.js
+│  ├─ utils/
+│  │  └─ validators.js
+│  └─ middleware/
+│     └─ auth.js   (optionnel pour plus tard)
+├─ package.json
+├─ .env.example
+└─ README.md

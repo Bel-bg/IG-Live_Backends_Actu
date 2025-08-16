@@ -1,0 +1,260 @@
+<!-- src/lib/supabase.js -->
+
+const { createClient } = require('@supabase/supabase-js');
+const SUPABASE_URL = process.env.SUPABASE_URL;
+const SUPABASE_SERVICE_ROLE = process.env.SUPABASE_SERVICE_ROLE;
+
+if (!SUPABASE_URL || !SUPABASE_SERVICE_ROLE) {
+throw new Error('Missing SUPABASE_URL or SUPABASE_SERVICE_ROLE');
+}
+
+// Client privilégié (server-side)
+const supabase = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE, {
+auth: { autoRefreshToken: false, persistSession: false }
+});
+
+module.exports = { supabase };
+
+<!-- FIN -->
+
+<!-- src/lib/imagekit.js -->
+
+const ImageKit = require('imagekit');
+
+const imagekit = new ImageKit({
+publicKey: process.env.IMAGEKIT_PUBLIC_KEY,
+privateKey: process.env.IMAGEKIT_PRIVATE_KEY,
+urlEndpoint: process.env.IMAGEKIT_URL_ENDPOINT,
+});
+
+module.exports = { imagekit };
+
+<!-- FIN -->
+
+<!-- src/utils/validators.js -->
+
+const { z } = require('zod');
+
+const createPostSchema = z.object({
+author_name: z.string().min(1),
+author_avatar: z.string().url().optional().or(z.literal('')),
+content: z.string().max(1000).optional().or(z.literal('')),
+image_url: z.string().url().optional(),
+});
+
+const likeSchema = z.object({ user_id: z.string().min(1) });
+
+const createCommentSchema = z.object({
+user_id: z.string().min(1).optional(),
+author_name: z.string().min(1).optional(),
+author_avatar: z.string().url().optional(),
+text: z.string().min(1).max(1000),
+});
+
+module.exports = { createPostSchema, likeSchema, createCommentSchema };
+
+<!-- FIN -->
+
+<!-- src/routes/imagekit.js -->
+
+const express = require('express');
+const { imagekit } = require('../lib/imagekit');
+const router = express.Router();
+
+router.get('/signature', (req, res) => {
+const authenticationParameters = imagekit.getAuthenticationParameters();
+res.json(authenticationParameters);
+});
+
+module.exports = router;
+
+<!-- FIN -->
+
+<!-- src/routes/posts.js -->
+
+const express = require('express');
+const { supabase } = require('../lib/supabase');
+const { createPostSchema } = require('../utils/validators');
+const router = express.Router();
+
+// Créer une publication
+router.post('/', async (req, res) => {
+const parsed = createPostSchema.safeParse(req.body);
+if (!parsed.success) return res.status(400).json({ error: parsed.error.flatten() });
+
+const payload = parsed.data;
+const { data, error } = await supabase
+.from('posts')
+.insert({
+author_name: payload.author_name,
+author_avatar: payload.author_avatar || null,
+content: payload.content || null,
+image_url: payload.image_url || null,
+})
+.select('\*')
+.single();
+
+if (error) return res.status(500).json({ error: error.message });
+res.status(201).json(data);
+});
+
+// Récupérer un lot aléatoire (10 par défaut), en excluant des IDs déjà vus
+router.get('/feed', async (req, res) => {
+const limit = Math.min(parseInt(req.query.limit || '10', 10), 30);
+const exclude = (req.query.exclude || '')
+.split(',')
+.map(s => s.trim())
+.filter(Boolean);
+
+let query = supabase
+.from('posts')
+.select('\*, like_count:post_likes(count), comment_count:comments(count)')
+.gt('expires_at', new Date().toISOString());
+
+if (exclude.length) query = query.not('id', 'in', `(${exclude.join(',')})`);
+
+// ORDER BY random via RPC pour éviter les limites de supabase-js sur random()
+const { data, error } = await query.order('created_at', { ascending: false });
+if (error) return res.status(500).json({ error: error.message });
+
+// Mélange côté serveur pour simuler l’aléatoire stable
+const shuffled = data.sort(() => Math.random() - 0.5).slice(0, limit);
+res.json(shuffled);
+});
+
+// Détails d’un post (avec compteurs)
+router.get('/:id', async (req, res) => {
+const { id } = req.params;
+const { data: post, error } = await supabase
+.from('posts')
+.select('\*')
+.eq('id', id)
+.single();
+if (error) return res.status(404).json({ error: 'Not found' });
+
+const [{ count: like_count }, { count: comment_count }] = await Promise.all([
+supabase.from('post_likes').select('*', { count: 'exact', head: true }).eq('post_id', id),
+supabase.from('comments').select('*', { count: 'exact', head: true }).eq('post_id', id),
+]);
+
+res.json({ ...post, like_count, comment_count });
+});
+
+module.exports = router;
+
+<!-- FIN -->
+
+<!-- src/routes/likes.js -->
+
+const express = require('express');
+const { supabase } = require('../lib/supabase');
+const { likeSchema } = require('../utils/validators');
+const router = express.Router();
+
+// Like
+router.post('/:postId/like', async (req, res) => {
+const { postId } = req.params;
+const parsed = likeSchema.safeParse(req.body);
+if (!parsed.success) return res.status(400).json({ error: parsed.error.flatten() });
+
+const { user_id } = parsed.data;
+const { error } = await supabase.from('post_likes').insert({ post_id: postId, user_id });
+if (error && !error.message.includes('duplicate')) {
+return res.status(500).json({ error: error.message });
+}
+const { count } = await supabase
+.from('post_likes')
+.select('\*', { count: 'exact', head: true })
+.eq('post_id', postId);
+res.json({ ok: true, like_count: count });
+});
+
+// Unlike
+router.delete('/:postId/like', async (req, res) => {
+const { postId } = req.params;
+const parsed = likeSchema.safeParse(req.body);
+if (!parsed.success) return res.status(400).json({ error: parsed.error.flatten() });
+
+const { user_id } = parsed.data;
+const { error } = await supabase.from('post_likes').delete().eq('post_id', postId).eq('user_id', user_id);
+if (error) return res.status(500).json({ error: error.message });
+
+const { count } = await supabase
+.from('post_likes')
+.select('\*', { count: 'exact', head: true })
+.eq('post_id', postId);
+res.json({ ok: true, like_count: count });
+});
+
+// Compteur
+router.get('/:postId/likes/count', async (req, res) => {
+const { postId } = req.params;
+const { count, error } = await supabase
+.from('post_likes')
+.select('\*', { count: 'exact', head: true })
+.eq('post_id', postId);
+if (error) return res.status(500).json({ error: error.message });
+res.json({ like_count: count });
+});
+
+module.exports = router;
+
+<!--  src/routes/comments.js -->
+
+const express = require('express');
+const { supabase } = require('../lib/supabase');
+const { createCommentSchema } = require('../utils/validators');
+const router = express.Router();
+
+// Créer un commentaire
+router.post('/:postId/comments', async (req, res) => {
+const { postId } = req.params;
+const parsed = createCommentSchema.safeParse(req.body);
+if (!parsed.success) return res.status(400).json({ error: parsed.error.flatten() });
+
+const payload = parsed.data;
+const { data, error } = await supabase
+.from('comments')
+.insert({
+post_id: postId,
+user_id: payload.user_id || null,
+author_name: payload.author_name || null,
+author_avatar: payload.author_avatar || null,
+text: payload.text,
+})
+.select('\*')
+.single();
+
+if (error) return res.status(500).json({ error: error.message });
+res.status(201).json(data);
+});
+
+// Récupérer commentaires (pagination par curseur)
+router.get('/:postId/comments', async (req, res) => {
+const { postId } = req.params;
+const limit = Math.min(parseInt(req.query.limit || '20', 10), 50);
+const cursor = req.query.cursor ? parseInt(req.query.cursor, 10) : null; // id du dernier commentaire
+
+let query = supabase
+.from('comments')
+.select('\*')
+.eq('post_id', postId)
+.order('id', { ascending: false })
+.limit(limit);
+
+if (cursor) query = query.lt('id', cursor);
+
+const { data, error } = await query;
+if (error) return res.status(500).json({ error: error.message });
+
+const nextCursor = data.length ? data[data.length - 1].id : null;
+res.json({ items: data, nextCursor });
+});
+
+module.exports = router;
+
+# Backend Node.js pour interface d’actualités (React Native + Expo)
+
+Solide, modulaire, prêt pour Render. Stack : **Express + Supabase (Postgres) + ImageKit + Zod + Helmet + Rate limit**.
+
+<!-- Fin -->
